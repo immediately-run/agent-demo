@@ -196,11 +196,63 @@ for this exact content? If the answer is no, delegate.
 `,
 };
 
+const APP_MANIFEST_SKILL: SkillDef = {
+  name: 'app-manifest',
+  version: '1',
+  description:
+    'The package.json "immediately.run".requests shape. Load before an app calls chat(), hostFetch() or another gated SDK call.',
+  requiresAnyTool: AUTHORING_TOOLS,
+  body: `# Declaring capabilities: \`"immediately.run".requests\`
+
+An app gets nothing it does not declare. Calls such as \`chat()\` (\`llm:chat\`) or
+\`hostFetch()\` (\`net:fetch\`) are refused \`forbidden\` until package.json asks for
+them and the user allows it.
+
+**\`requests\` is an OBJECT keyed by capability name. It is never an array.** Each value
+is an object holding that capability's parameters (\`{}\` when it has none), plus an
+optional \`"required": true\`:
+
+\`\`\`json
+{
+  "name": "my-app",
+  "dependencies": { "@immediately-run/sdk": "^0.99.1" },
+  "immediately.run": {
+    "requests": {
+      "llm:chat": {},
+      "net:fetch": { "hosts": ["https://api.example.com"], "required": true },
+      "mounts": [{ "uri": "space:notes", "mode": "rw" }]
+    }
+  }
+}
+\`\`\`
+
+- **Wrong:** \`"requests": ["llm:chat"]\`. The host drops every array entry without an
+  error, so the app holds nothing and its first \`chat()\` is refused.
+- **Wrong:** \`"llm:chat": true\` or \`"llm:chat": "yes"\`. A value that is not an object
+  is dropped the same way. Use \`{}\`.
+- \`mounts\` is the one key whose value is an array: the filesystems the app asks for.
+- \`net:fetch\` takes \`hosts\`: full origins (\`https://…\`), no paths and no wildcards.
+- \`"required": true\` means the app cannot work without it: the user is asked before the app
+  starts. Without it, the capability is asked for the first time the app uses it.
+
+## package.json changes do not persist from here
+
+An edit to package.json made in immediately.run runs **for this session only** and cannot be
+committed from immediately.run (by design: the platform supplies package.json, it does not
+edit it). Dependencies and \`requests\` must be changed **on GitHub**. So:
+
+- Prefer code that needs no new dependency: the SDK, the platform and plain code first.
+- When a dependency or a \`requests\` entry is unavoidable, make the session edit so the
+  preview runs, and tell the user the exact package.json change to make on GitHub.
+`,
+};
+
 /** The host-owned registry. Frozen so nothing at runtime can extend or replace it. */
 export const HOST_SKILLS: readonly SkillDef[] = Object.freeze([
   SDK_SKILL,
   DESIGN_SYSTEM_SKILL,
   EDITOR_FIRST_SKILL,
+  APP_MANIFEST_SKILL,
 ]);
 
 /** A skill as the system prompt needs to advertise it — name + trigger, no body. */

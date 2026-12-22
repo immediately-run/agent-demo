@@ -77,8 +77,20 @@ export function normalizeRepoPath(p: string): string | null {
 
 const STATUS_LETTER: Record<string, string> = { created: 'A', modified: 'M', deleted: 'D' };
 
-/** Render `getVcsState()` as a `git status`-shaped block. */
-export function formatStatus(state: VcsState): string {
+/** A changed path as `git_status` lists it — the channel's and `vcs:diff`'s shared shape. */
+export interface StatusChange {
+  path: string;
+  status: string;
+}
+
+/**
+ * Render `getVcsState()` as a `git status`-shaped block. `changes`, when given,
+ * replaces the channel's change list: `git_status` passes the paths from a
+ * `vcs:diff` reply, the same host computation `git_diff` renders, because the
+ * pushed channel was seen reporting "No changes" in the same run where `git_diff`
+ * showed ten files, and the model then trusted the wrong one.
+ */
+export function formatStatus(state: VcsState, changes: readonly StatusChange[] = state.changes): string {
   const lines: string[] = [];
   if (state.branch) {
     lines.push(
@@ -88,12 +100,12 @@ export function formatStatus(state: VcsState): string {
     lines.push('No immediately.run branch yet — changes are held in the working tree.');
   }
   if (state.diffLoading) lines.push('(the host is still recomputing the diff — counts may be incomplete)');
-  if (state.changes.length === 0) {
+  if (changes.length === 0) {
     lines.push('', 'No changes in the working tree.');
     return lines.join('\n');
   }
-  lines.push('', `${state.changes.length} changed path(s):`);
-  for (const c of state.changes) {
+  lines.push('', `${changes.length} changed path(s):`);
+  for (const c of changes) {
     lines.push(`${STATUS_LETTER[c.status] ?? '?'} ${c.path}`);
   }
   return lines.join('\n');
@@ -181,7 +193,17 @@ export function createGitToolset(opts: GitToolsOptions): Toolset {
 
   const handlers: Record<string, (input: Record<string, unknown>) => Promise<{ content: string; isError?: boolean }>> = {
     async git_status() {
-      return { content: formatStatus(readState()) };
+      // The change list comes from `vcs:diff` (paths only: limit 1 keeps the reply
+      // small), the branch line from the channel. A diff call that fails falls back
+      // to the channel's list rather than failing the tool.
+      let changes: StatusChange[] | undefined;
+      try {
+        const reply = await call(VCS_DIFF_METHOD, { limit: 1 });
+        if (isDiffReply(reply)) changes = reply.files.map((f) => ({ path: f.path, status: f.status }));
+      } catch {
+        changes = undefined;
+      }
+      return { content: formatStatus(readState(), changes) };
     },
     async git_log() {
       return { content: formatLog(readState()) };

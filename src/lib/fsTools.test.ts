@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createFsToolset, resolveWorkingTreeMount, findConferredWorktree, BINARY_IMAGE_EXTENSIONS, type FsPortLike, type FsDirent, type FsStat } from './fsTools';
 import { suppressed } from './testing/suppressedError';
+import { PACKAGE_JSON_SESSION_NOTE } from './sessionOnlyPackageJson';
 
 // AA-23: the workbench agent must author the STAGE app's conferred working tree
 // (`type:'worktree'`), NOT its own repo — targeting `getAppMountPath()` was the bug
@@ -673,5 +674,28 @@ describe('download_file (R3-862)', () => {
     // And no transport wired at all → not listed either.
     const bare = createFsToolset({ root: '/app', fs: new BytesFs() as unknown as FsPortLike });
     expect(bare.tools.some((t) => t.name === 'download_file')).toBe(false);
+  });
+});
+
+// package.json edits are session-only by design (BOOT_SCAFFOLDING_SPEC §3.4): the
+// Source panel never commits them, so a write that looks durable must say it is not.
+describe('package.json writes carry the session-only note', () => {
+  it('write_file and edit_file on the root package.json say the change cannot be committed here', async () => {
+    const t = ts(seed());
+    const w = await t.execute('write_file', { path: 'package.json', content: '{"name":"y"}' });
+    expect(w.isError).toBeFalsy();
+    expect(w.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    const e = await t.execute('edit_file', { path: 'package.json', old_string: '"y"', new_string: '"z"' });
+    expect(e.isError).toBeFalsy();
+    expect(e.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+  });
+
+  it('adds nothing to other files, to a nested package.json, or to a failed write', async () => {
+    const t = ts(seed());
+    expect((await t.execute('write_file', { path: 'src/new.ts', content: 'x' })).content).not.toContain('session only');
+    expect((await t.execute('write_file', { path: 'pkg/package.json', content: '{}' })).content).not.toContain('session only');
+    const failed = await t.execute('edit_file', { path: 'package.json', old_string: 'absent', new_string: 'x' });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).not.toContain('session only');
   });
 });

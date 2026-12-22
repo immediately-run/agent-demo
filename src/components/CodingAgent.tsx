@@ -29,6 +29,8 @@ import TranscriptRows from "./TranscriptRows";
 import { leaseFailure, leaseFailureText, leaseHeldText } from "../lib/storeError";
 import { useLeaseRefresh } from "../hooks/useLeaseRefresh";
 import "./CodingAgent.css";
+import { isSubmitKey } from "../lib/promptKeys";
+import { checkImports } from "../lib/importCheck";
 
 /** R-ARD-10: the row for a run that cannot be persisted at all (no store — no
  *  host / signed out / settings mount dead). One copy: the mount effect and the
@@ -111,7 +113,9 @@ export default function CodingAgent() {
       fetchBytes: (url) => hostFetch(url, { responseType: "bytes" }),
     });
     const projectTools = createProjectToolset({ root, readOnly });
-    const diagnosticsTools = createDiagnosticsToolset();
+    const diagnosticsTools = createDiagnosticsToolset({
+      checkImports: () => checkImports(root),
+    });
     // R3-332: git-READ over the same working tree. Empty (and therefore invisible to
     // the model) unless the app holds `vcs:read`.
     const gitTools = createGitToolset({ catalog });
@@ -343,13 +347,16 @@ export default function CodingAgent() {
       </header>
 
       <div className="ca-prompt-row">
-        <input
+        <textarea
           className="ca-prompt"
+          rows={2}
           placeholder="Ask the agent to read, search, or edit your app…"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void run();
+            if (!isSubmitKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return;
+            e.preventDefault();
+            void run();
           }}
           aria-label="Prompt"
         />

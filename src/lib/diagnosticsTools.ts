@@ -18,6 +18,9 @@ export interface DiagnosticsToolsOptions {
   /** The current diagnostics snapshot reader. Defaults to the SDK host channel
    *  (`getDiagnostics`); injected in tests. */
   read?: () => Diagnostics;
+  /** The workspace import check (`importCheck.ts`), when a working tree is mounted.
+   *  Its lines are problems the bundler WILL hit that the host snapshot may not show. */
+  checkImports?: () => Promise<string[]>;
 }
 
 // Cap how much we spill into a tool result — a wedged app can emit hundreds of
@@ -31,7 +34,7 @@ const errLoc = (e: Diagnostics['buildErrors'][number]): string => {
 };
 
 /** Render a diagnostics snapshot to a compact, model-legible text block. */
-export function formatDiagnostics(d: Diagnostics): string {
+export function formatDiagnostics(d: Diagnostics, importProblems: readonly string[] = []): string {
   const parts: string[] = [];
 
   const errs = d.buildErrors ?? [];
@@ -39,8 +42,14 @@ export function formatDiagnostics(d: Diagnostics): string {
     const shown = errs.slice(0, MAX_ITEMS).map((e) => `${errLoc(e)} — ${e.message}`);
     parts.push(`${errs.length} build error(s):\n${shown.join('\n')}`);
     if (errs.length > MAX_ITEMS) parts.push(`…and ${errs.length - MAX_ITEMS} more build error(s).`);
+  } else if (importProblems.length) {
+    // Never "the app compiles" over an import the bundler cannot resolve.
+    parts.push('No build errors reported yet, but the import check below found problems the preview will hit.');
   } else {
     parts.push('No build errors — the app compiles.');
+  }
+  if (importProblems.length) {
+    parts.push(`${importProblems.length} import problem(s):\n${importProblems.slice(0, MAX_ITEMS).join('\n')}`);
   }
 
   const noisy = (d.consoleEntries ?? []).filter((c) => c.level === 'error' || c.level === 'warn');
@@ -78,7 +87,15 @@ export function createDiagnosticsToolset(opts: DiagnosticsToolsOptions = {}): To
       return { content: `forbidden: "${name}" is not a diagnostics tool`, isError: true };
     }
     try {
-      return { content: formatDiagnostics(read()) };
+      let problems: string[] = [];
+      if (opts.checkImports) {
+        try {
+          problems = await opts.checkImports();
+        } catch (e) {
+          problems = [`the import check could not run: ${(e as Error)?.message ?? String(e)}`];
+        }
+      }
+      return { content: formatDiagnostics(read(), problems) };
     } catch (e) {
       return { content: (e as Error)?.message ?? String(e), isError: true };
     }

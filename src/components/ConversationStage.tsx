@@ -29,6 +29,9 @@ import { runAgent, type RunState } from "../lib/agentLoop";
 import { createRunPause } from "../lib/runPause";
 import { SteerController, INTERRUPTED_TURN_TEXT, type SteerMessage, type SteerMode } from "../lib/steering";
 import { repairTranscript, interrupted, divergenceMessage, resumedMessages } from "../lib/resume";
+import { isSubmitKey } from "../lib/promptKeys";
+import { settleWithin } from "../lib/settleWithin";
+import { checkImports } from "../lib/importCheck";
 import { useLeaseRefresh } from "../hooks/useLeaseRefresh";
 import {
   openConversationStore,
@@ -57,6 +60,14 @@ import "./CodingAgent.css";
 
 // R3-620: a model choice made on a conversation that has since been deleted.
 const MODEL_NOT_SAVED_GONE = "This conversation was deleted, so the model choice was not saved.";
+// How long Run waits on the conversation store before it says so instead of
+// sitting silent. Generous against a healthy store (the journal's own append
+// bound is 5 s), short against a person watching a button that does nothing.
+const STORE_WAIT_MS = 8_000;
+const REPLAY_GATE_STUCK =
+  "Still checking whether this conversation's last run was interrupted — the device-local store has not answered. Try Run again in a moment, or start a new conversation.";
+const LEASE_STUCK =
+  "The conversation store did not answer in time, so this run started without its run lease. If the conversation is open in another window, close it there.";
 
 // R-ARD-10: the copy for a dead settings store names BOTH costs — the amnesia
 // (history not re-sent) and the durability consequence (a closed tab loses the
@@ -247,7 +258,9 @@ export default function ConversationStage() {
       fetchBytes: (url) => hostFetch(url, { responseType: "bytes" }),
     });
     const projectTools = createProjectToolset({ root: stageTree.root, readOnly: stageTree.readOnly });
-    const diagnosticsTools = createDiagnosticsToolset();
+    const diagnosticsTools = createDiagnosticsToolset({
+      checkImports: () => checkImports(stageTree.root),
+    });
     // R3-332: git-READ over the same working tree. Empty (and therefore invisible to
     // the model) unless the app holds `vcs:read`.
     const gitTools = createGitToolset({ catalog });
@@ -526,7 +539,12 @@ export default function ConversationStage() {
     const convForGate = convRef.current;
     const inflight = replayInFlightRef.current;
     if (convForGate && inflight && inflight.convId === convForGate.id) {
-      await inflight.promise;
+      // Bounded: a replay that never settles used to leave Run silently dead —
+      // the prompt stayed, nothing was appended and no request went out.
+      if ((await settleWithin(inflight.promise, STORE_WAIT_MS)) === "timeout") {
+        append({ kind: "error", text: REPLAY_GATE_STUCK });
+        return;
+      }
     }
     const pending = pendingResumeRef.current;
     if (pending && convRef.current && pending.convId === convRef.current.id) {
@@ -580,7 +598,12 @@ export default function ConversationStage() {
     // `leaseHeld` — because the holder may be a frame that no longer exists.
     if (store && conv) {
       try {
-        if ((await store.acquireRun(conv.id)) === "held") {
+        const lease = store.acquireRun(conv.id);
+        if ((await settleWithin(lease, STORE_WAIT_MS)) === "timeout") {
+          // A lease we cannot read is not a lease we lost (the catch below): run,
+          // and say the store is degraded rather than wait on it forever.
+          setStoreError(LEASE_STUCK);
+        } else if ((await lease) === "held") {
           setLeaseHeld({ convId: conv.id, resume: false });
           return;
         }
@@ -1277,8 +1300,9 @@ export default function ConversationStage() {
         </p>
       )}
       <div className="ca-prompt-row">
-        <input
+        <textarea
           className="ca-prompt"
+          rows={2}
           placeholder={
             running
               ? "Steer the agent — say what to do differently…"
@@ -1287,7 +1311,8 @@ export default function ConversationStage() {
           value={running ? steerText : prompt}
           onChange={(e) => (running ? setSteerText(e.target.value) : setPrompt(e.target.value))}
           onKeyDown={(e) => {
-            if (e.key !== "Enter") return;
+            if (!isSubmitKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return;
+            e.preventDefault();
             if (running) steer("queue");
             else void run();
           }}
