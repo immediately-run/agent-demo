@@ -107,6 +107,39 @@ describe('git_status — the whole shape of what changed', () => {
   it('admits when the host is still recomputing rather than reporting a stale count as final', () => {
     expect(formatStatus(state({ diffLoading: true }))).toContain('still recomputing');
   });
+  // Field test 2026-12-22: the pushed channel said "No changes" while git_diff in the
+  // same run showed ten files. git_status now lists the vcs:diff reply's paths.
+  it('lists the paths vcs:diff reports even when the channel says nothing changed', async () => {
+    const call = vi.fn().mockResolvedValue(
+      reply({
+        totalLines: 12,
+        text: '--- a/src/App.tsx',
+        files: [
+          { path: 'src/App.tsx', status: 'modified', rendered: 'ok' },
+          { path: 'src/lib/translate.ts', status: 'created', rendered: 'ok' },
+        ],
+      }),
+    );
+    const ts = createGitToolset({ catalog: CATALOG_WITH_VCS, readState: () => state(), call });
+    const res = await ts.execute('git_status', {});
+    expect(call).toHaveBeenCalledWith(VCS_DIFF_METHOD, { limit: 1 });
+    expect(res.content).toContain('2 changed path(s)');
+    expect(res.content).toContain('M src/App.tsx');
+    expect(res.content).toContain('A src/lib/translate.ts');
+    expect(res.content).not.toContain('No changes in the working tree.');
+  });
+
+  it('falls back to the channel list when the vcs:diff call fails', async () => {
+    const call = vi.fn().mockRejectedValue(Object.assign(new Error('boom'), { code: 'unavailable' }));
+    const ts = createGitToolset({
+      catalog: CATALOG_WITH_VCS,
+      readState: () => state({ changes: [{ path: 'src/old.ts', status: 'deleted' }] }),
+      call,
+    });
+    const res = await ts.execute('git_status', {});
+    expect(res.isError).toBeUndefined();
+    expect(res.content).toContain('D src/old.ts');
+  });
 });
 
 describe('git_log — what this working tree is based on', () => {

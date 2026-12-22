@@ -16,6 +16,7 @@ import type { ToolExecutor } from './agentLoop';
 import type { FsLike } from './fsTools';
 import { normalizePosix, resolveWithin } from './fsTools';
 import type { Toolset } from './toolset';
+import { withSessionNote } from './sessionOnlyPackageJson';
 
 export interface ProjectToolsOptions {
   /** Absolute mount path the tools are chrooted to (the app working tree). */
@@ -24,6 +25,42 @@ export interface ProjectToolsOptions {
   fs?: FsLike;
   /** When the mount is `ro`, edits are refused locally (no raw EROFS). */
   readOnly?: boolean;
+  /** Resolve a dist-tag or `*` to the exact version it names. Defaults to
+   *  {@link resolveFromUnpkg}. Injected in tests. */
+  resolveVersion?: (name: string, tag: string) => Promise<string>;
+}
+
+// The sandbox bundler resolves a declared dependency by version, and it cannot
+// resolve a dist-tag: `"lucide-react": "latest"` failed the next build with
+// "Cannot find module 'lucide-react'" (field test 2026-12-22). So a tag (and `*`,
+// which is "whatever is latest" by another name) is resolved HERE to the exact
+// version it names at the time of the call, and that is what package.json gets.
+const EXACT = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+/** Bound on the registry lookup (R17): the model is waiting on this tool call. */
+export const RESOLVE_TIMEOUT_MS = 10_000;
+
+/**
+ * Ask unpkg — the CDN the sandbox bundler itself reads, and so a host its frame
+ * CSP already admits — which exact version `name@tag` names. unpkg redirects the
+ * tag to the version and serves that version's package.json.
+ */
+export async function resolveFromUnpkg(name: string, tag: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), RESOLVE_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(`https://unpkg.com/${name}@${encodeURIComponent(tag)}/package.json`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`unpkg answered ${res.status} for ${name}@${tag}`);
+    const body = (await res.json()) as { version?: unknown };
+    if (typeof body.version !== 'string' || !EXACT.test(body.version)) {
+      throw new Error(`unpkg returned no exact version for ${name}@${tag}`);
+    }
+    return body.version;
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new Error(`looking up ${name}@${tag} timed out after ${RESOLVE_TIMEOUT_MS / 1000} s`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 type ToolResult = { content: string; isError?: boolean };
@@ -53,6 +90,7 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
   const root = normalizePosix(opts.root);
   const p: FsLike = opts.fs ?? (fs.promises as unknown as FsLike);
   const readOnly = opts.readOnly ?? false;
+  const resolveVersion = opts.resolveVersion ?? ((name: string, tag: string) => resolveFromUnpkg(name, tag));
 
   const exists = async (abs: string): Promise<boolean> => {
     try {
@@ -67,10 +105,21 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
   async function addDependency(input: Record<string, unknown>): Promise<ToolResult> {
     if (readOnly) return { content: 'read-only: this mount cannot be written', isError: true };
     const name = String(input.name ?? '').trim();
-    const version = String(input.version ?? 'latest').trim() || 'latest';
+    const requested = String(input.version ?? 'latest').trim() || 'latest';
     if (!NPM_NAME.test(name)) return { content: `invalid package name: ${JSON.stringify(name)}`, isError: true };
-    if (!(VERSION_VALUE.test(version) || DIST_TAG.test(version))) {
-      return { content: `invalid version: ${JSON.stringify(version)} (use a semver range like "^1.2.3", an x-range, "*", or a dist-tag)`, isError: true };
+    if (!(VERSION_VALUE.test(requested) || DIST_TAG.test(requested))) {
+      return { content: `invalid version: ${JSON.stringify(requested)} (use a semver range like "^1.2.3", an x-range, "*", or a dist-tag)`, isError: true };
+    }
+    let version = requested;
+    if (requested === '*' || (DIST_TAG.test(requested) && requested !== 'x')) {
+      try {
+        version = await resolveVersion(name, requested === '*' ? 'latest' : requested);
+      } catch (e) {
+        return {
+          content: `could not resolve ${name}@${requested} to a version (${message(e)}); nothing was written. Pass an explicit version such as "^1.2.3".`,
+          isError: true,
+        };
+      }
     }
     const pkgPath = resolveWithin(root, 'package.json');
     if (!pkgPath) return { content: 'not found', isError: true };
@@ -91,7 +140,7 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
 
     const deps = { ...((pkg.dependencies as Record<string, string>) ?? {}) };
     if (deps[name] === version) {
-      return { content: `${name}@${version} is already a dependency` };
+      return { content: withSessionNote(`${name}@${version} is already a dependency`) };
     }
     const prior = deps[name];
     deps[name] = version;
@@ -104,8 +153,9 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
       if (c === 'EROFS' || c === 'EACCES' || c === 'EPERM') return { content: 'read-only: this mount cannot be written', isError: true };
       return { content: `${c ?? 'error'}: ${message(e)}`, isError: true };
     }
-    const verb = prior ? `updated ${name} ${prior} → ${version}` : `added ${name}@${version}`;
-    return { content: `${verb} in dependencies; it resolves on the next build (no install step runs)` };
+    const resolvedNote = version !== requested ? ` ("${requested}" resolved to ${version})` : '';
+    const verb = (prior ? `updated ${name} ${prior} → ${version}` : `added ${name}@${version}`) + resolvedNote;
+    return { content: withSessionNote(`${verb} in dependencies; it resolves on the next build (no install step runs)`) };
   }
 
   async function scaffold(input: Record<string, unknown>): Promise<ToolResult> {
@@ -138,7 +188,8 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
       created.length ? `created ${created.join(', ')}` : null,
       skipped.length ? `skipped (already present): ${skipped.join(', ')}` : null,
     ].filter(Boolean);
-    return { content: parts.join('; ') || 'nothing to do' };
+    const summary = parts.join('; ') || 'nothing to do';
+    return { content: created.includes('package.json') ? withSessionNote(summary) : summary };
   }
 
   const obj = (props: Record<string, unknown>): { type: 'object'; properties: Record<string, unknown>; additionalProperties: boolean } => ({
@@ -151,10 +202,12 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
     {
       name: 'add_dependency',
       description:
-        'Declare an npm dependency in package.json. No install runs — the runtime resolves it from the CDN on the next build. `version` is a semver range (e.g. "^1.2.3"), x-range, "*", or a dist-tag like "latest".',
+        'Declare an npm dependency in package.json for THIS SESSION. No install runs — the runtime resolves it from the CDN on the next build. ' +
+          'package.json edits cannot be committed from immediately.run (the change must be made on GitHub), so prefer code that needs no new dependency. ' +
+          '`version` is a semver range (e.g. "^1.2.3") or x-range; omit it (or pass a dist-tag like "latest") to get the current release, written as an exact version — the runtime cannot resolve a dist-tag.',
       input_schema: obj({
         name: { type: 'string', description: 'npm package name (e.g. "zustand" or "@scope/pkg").' },
-        version: { type: 'string', description: 'Version range or dist-tag (default "latest").' },
+        version: { type: 'string', description: 'Version range, or a dist-tag resolved to its exact version now (default: the current release).' },
       }),
     },
     {

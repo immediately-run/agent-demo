@@ -31,7 +31,7 @@ const emptyToolset = (names: string[]): Toolset => ({
 
 describe('the host registry', () => {
   it('ships the three seed skills with bodies', () => {
-    expect(HOST_SKILLS.map((s) => s.name)).toEqual(['sdk', 'design-system', 'editor-first-editing']);
+    expect(HOST_SKILLS.map((s) => s.name)).toEqual(['sdk', 'design-system', 'editor-first-editing', 'app-manifest']);
     for (const s of HOST_SKILLS) {
       expect(s.body.length).toBeGreaterThan(200);
       expect(s.description.length).toBeGreaterThan(40);
@@ -127,7 +127,7 @@ describe('exit 1 — descriptions in the prompt, bodies out of it', () => {
 describe('exit 4 — absent when the surrounding grant makes them meaningless', () => {
   it('offers the authoring skills when the run can author', () => {
     const names = selectSkills(['write_file', 'grep']).map((s) => s.name);
-    expect(names).toEqual(['sdk', 'design-system', 'editor-first-editing']);
+    expect(names).toEqual(['sdk', 'design-system', 'editor-first-editing', 'app-manifest']);
   });
 
   it('offers NOTHING to a catalog-only run, and `load_skill` is not in the toolset', () => {
@@ -236,5 +236,30 @@ describe('merging', () => {
     const base = emptyToolset(['load_skill']); // pathological: something else claimed it
     const merged = mergeToolsets(base, createSkillsToolset());
     expect(toolNamesOf(merged).filter((n) => n === 'load_skill')).toHaveLength(1);
+  });
+});
+
+// Field test 2026-12-22: the agent wrote `"requests": ["llm:chat"]`, which the host
+// drops without an error (its parser reads an object keyed by capability name).
+describe('app-manifest skill', () => {
+  const body = HOST_SKILLS.find((s) => s.name === 'app-manifest')!.body;
+
+  it('shows requests as an object keyed by capability, and names the array form wrong', () => {
+    expect(body).toContain('"llm:chat": {}');
+    expect(body).toContain('**Wrong:** `"requests": ["llm:chat"]`');
+  });
+
+  it('carries a JSON example that parses, with requests an object', () => {
+    const json = body.match(/```json\n([\s\S]*?)```/)![1];
+    const pkg = JSON.parse(json);
+    const requests = pkg['immediately.run'].requests;
+    expect(Array.isArray(requests)).toBe(false);
+    expect(requests['llm:chat']).toEqual({});
+    expect(Array.isArray(requests.mounts)).toBe(true);
+  });
+
+  it('says package.json changes are session-only and belong on GitHub', () => {
+    expect(body).toContain('for this session only');
+    expect(body).toContain('on GitHub');
   });
 });

@@ -88,3 +88,35 @@ describe('createDiagnosticsToolset (§3.3, R3-74)', () => {
     expect(r.content).toContain('channel gone');
   });
 });
+
+// Field test 2026-12-22: get_diagnostics said "the app compiles" while the preview
+// failed with "Cannot find module 'lucide-react'". The import check's lines now
+// ride the result, and a clean snapshot no longer claims a compile over them.
+describe('get_diagnostics with the workspace import check', () => {
+  it('reports import problems and does not claim the app compiles', async () => {
+    const ts = createDiagnosticsToolset({
+      read: () => EMPTY,
+      checkImports: async () => ["src/App.tsx imports 'lucide-react', which package.json does not declare"],
+    });
+    const r = await ts.execute('get_diagnostics', {});
+    expect(r.content).toContain('1 import problem(s)');
+    expect(r.content).toContain("'lucide-react'");
+    expect(r.content).not.toContain('the app compiles');
+  });
+
+  it('still says the app compiles when the check finds nothing', async () => {
+    const ts = createDiagnosticsToolset({ read: () => EMPTY, checkImports: async () => [] });
+    expect((await ts.execute('get_diagnostics', {})).content).toContain('the app compiles');
+  });
+
+  it('says the check could not run rather than hiding the failure', async () => {
+    const ts = createDiagnosticsToolset({
+      read: () => EMPTY,
+      checkImports: async () => {
+        throw new Error('EIO');
+      },
+    });
+    const r = await ts.execute('get_diagnostics', {});
+    expect(r.content).toContain('the import check could not run: EIO');
+  });
+});

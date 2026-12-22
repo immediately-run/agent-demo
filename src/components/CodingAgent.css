@@ -91,6 +91,10 @@
 }
 .ca-prompt {
   flex: 1;
+  /* A textarea, so a pasted multi-line prompt keeps its line breaks; it grows by
+     hand (vertical only) and never shrinks below two lines. */
+  resize: vertical;
+  min-height: 2.6em;
 }
 .ca-run {
   padding: 8px 16px;

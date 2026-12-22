@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { createProjectToolset } from './projectTools';
+import { createProjectToolset, resolveFromUnpkg } from './projectTools';
+import { PACKAGE_JSON_SESSION_NOTE } from './sessionOnlyPackageJson';
 import type { FsLike, FsDirent, FsStat } from './fsTools';
 
 // A tiny in-memory fs implementing the FsLike subset the project tools use
@@ -58,8 +59,13 @@ class MemFs implements FsLike {
 }
 
 const ROOT = '/mnt/app';
-const run = (fs: MemFs, opts: { readOnly?: boolean } = {}) => {
-  const ts = createProjectToolset({ root: ROOT, fs, readOnly: opts.readOnly });
+const run = (fs: MemFs, opts: { readOnly?: boolean; resolveVersion?: (n: string, t: string) => Promise<string> } = {}) => {
+  const ts = createProjectToolset({
+    root: ROOT,
+    fs,
+    readOnly: opts.readOnly,
+    resolveVersion: opts.resolveVersion ?? (async () => '9.9.9'),
+  });
   return (name: string, input: Record<string, unknown>) => ts.execute(name, input);
 };
 
@@ -97,10 +103,60 @@ describe('add_dependency', () => {
     expect(Object.keys(JSON.parse(fs.files.get(`${ROOT}/package.json`)!).dependencies)).toEqual(['axios', 'react']);
   });
 
-  it('defaults the version to "latest"', async () => {
+  // Field test 2026-12-22: `"lucide-react": "latest"` failed the next build — the
+  // sandbox bundler cannot resolve a dist-tag. A tag is resolved and written exact.
+  it('resolves the default "latest" to the exact current version it names', async () => {
     const fs = new MemFs({ [`${ROOT}/package.json`]: pkg() });
-    const r = await run(fs)('add_dependency', { name: 'lodash' });
-    expect(r.content).toContain('lodash@latest');
+    const calls: Array<[string, string]> = [];
+    const r = await run(fs, { resolveVersion: async (n, t) => (calls.push([n, t]), '0.562.0') })('add_dependency', {
+      name: 'lucide-react',
+    });
+    expect(calls).toEqual([['lucide-react', 'latest']]);
+    expect(r.content).toContain('added lucide-react@0.562.0');
+    expect(r.content).toContain('"latest" resolved to 0.562.0');
+    expect(JSON.parse(fs.files.get(`${ROOT}/package.json`)!).dependencies['lucide-react']).toBe('0.562.0');
+  });
+
+  it('resolves "*" and a named tag the same way', async () => {
+    const fs = new MemFs({ [`${ROOT}/package.json`]: pkg() });
+    const seen: string[] = [];
+    const resolveVersion = async (_n: string, t: string) => (seen.push(t), t === 'next' ? '2.0.0-rc.1' : '1.4.0');
+    await run(fs, { resolveVersion })('add_dependency', { name: 'a', version: '*' });
+    await run(fs, { resolveVersion })('add_dependency', { name: 'b', version: 'next' });
+    expect(seen).toEqual(['latest', 'next']);
+    const deps = JSON.parse(fs.files.get(`${ROOT}/package.json`)!).dependencies;
+    expect(deps).toEqual({ a: '1.4.0', b: '2.0.0-rc.1' });
+  });
+
+  it('never looks up a range — it is written as given', async () => {
+    const fs = new MemFs({ [`${ROOT}/package.json`]: pkg() });
+    let called = false;
+    await run(fs, { resolveVersion: async () => ((called = true), '0.0.0') })('add_dependency', { name: 'zustand', version: '^4.5.0' });
+    expect(called).toBe(false);
+  });
+
+  it('writes nothing and says so when the lookup fails', async () => {
+    const before = pkg();
+    const fs = new MemFs({ [`${ROOT}/package.json`]: before });
+    const r = await run(fs, {
+      resolveVersion: async () => {
+        throw new Error('unpkg answered 404 for nope@latest');
+      },
+    })('add_dependency', { name: 'nope' });
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain('nothing was written');
+    expect(r.content).toContain('404');
+    expect(fs.files.get(`${ROOT}/package.json`)).toBe(before);
+  });
+
+  // package.json edits are session-only by design (BOOT_SCAFFOLDING_SPEC §3.4) and the
+  // Source panel never commits them; the agent must be told, every time.
+  it('says the edit is session-only and must be made on GitHub', async () => {
+    const fs = new MemFs({ [`${ROOT}/package.json`]: pkg() });
+    const r = await run(fs)('add_dependency', { name: 'zustand', version: '^4.5.0' });
+    expect(r.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    const again = await run(fs)('add_dependency', { name: 'zustand', version: '^4.5.0' });
+    expect(again.content).toContain(PACKAGE_JSON_SESSION_NOTE);
   });
 
   it('rejects an invalid package name (input-trust: data, not a path/script)', async () => {
@@ -142,6 +198,8 @@ describe('scaffold', () => {
     const r = await run(fs)('scaffold', {});
     expect(r.isError).toBeFalsy();
     expect(r.content).toContain('created');
+    // It created package.json, which is session-only (BOOT_SCAFFOLDING_SPEC §3.4).
+    expect(r.content).toContain(PACKAGE_JSON_SESSION_NOTE);
     // The four+ skeleton files exist...
     for (const rel of ['package.json', 'index.html', 'src/main.tsx', 'src/App.tsx', 'src/index.css']) {
       expect(fs.files.has(`${ROOT}/${rel}`)).toBe(true);
@@ -189,5 +247,22 @@ describe('dispatch', () => {
   it('exposes exactly add_dependency and scaffold', () => {
     const ts = createProjectToolset({ root: ROOT, fs: new MemFs() });
     expect(ts.tools.map((t) => t.name).sort()).toEqual(['add_dependency', 'scaffold']);
+  });
+});
+
+describe('resolveFromUnpkg', () => {
+  const reply = (status: number, body: unknown) =>
+    (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
+  it('asks unpkg for the tag and returns the exact version of the package.json it serves', async () => {
+    let url = '';
+    const f = (async (u: string) => ((url = u), new Response(JSON.stringify({ version: '0.562.0' })))) as unknown as typeof fetch;
+    await expect(resolveFromUnpkg('lucide-react', 'latest', f)).resolves.toBe('0.562.0');
+    expect(url).toBe('https://unpkg.com/lucide-react@latest/package.json');
+  });
+
+  it('refuses a non-OK answer and a body with no exact version', async () => {
+    await expect(resolveFromUnpkg('x', 'latest', reply(404, {}))).rejects.toThrow('404');
+    await expect(resolveFromUnpkg('x', 'latest', reply(200, { version: 'latest' }))).rejects.toThrow('no exact version');
   });
 });
