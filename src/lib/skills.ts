@@ -235,15 +235,17 @@ optional \`"required": true\`:
 - \`"required": true\` means the app cannot work without it: the user is asked before the app
   starts. Without it, the capability is asked for the first time the app uses it.
 
-## package.json changes do not persist from here
+## When a package.json change takes effect
 
-An edit to package.json made in immediately.run runs **for this session only** and cannot be
-committed from immediately.run (by design: the platform supplies package.json, it does not
-edit it). Dependencies and \`requests\` must be changed **on GitHub**. So:
+An edit to package.json made in immediately.run is **kept and committable**: the user commits
+it from the Source panel with their other changes.
 
-- Prefer code that needs no new dependency: the SDK, the platform and plain code first.
-- When a dependency or a \`requests\` entry is unavoidable, make the session edit so the
-  preview runs, and tell the user the exact package.json change to make on GitHub.
+- A new **dependency** runs in the preview on the next build. Still prefer code that needs no
+  new dependency: the SDK, the platform and plain code first.
+- A new **\`requests\`** entry takes effect only **after the user commits and reloads**: the
+  host reads \`requests\` from the committed package.json, and the user is then asked to allow
+  it. Until then the app holds nothing new, so tell the user to commit and reload before they
+  try the feature that needs it.
 `,
 };
 

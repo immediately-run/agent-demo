@@ -16,7 +16,7 @@ import type { ImageBlock, ToolExecutor, ToolOutcome } from './agentLoop';
 import type { Toolset } from './toolset';
 import { normalizeGrepFlags, ignoredFlagsNote } from './grepFlags';
 import { isDisposalConstantMessage, unwrapSuppressed } from './storeError';
-import { withSessionNote } from './sessionOnlyPackageJson';
+import { withPackageJsonNote } from './packageJsonNote';
 
 /** The slice of `fs.promises` these tools use — narrowed so tests can inject an
  *  in-memory fake without pulling in the whole node surface. */
@@ -928,13 +928,13 @@ export function createFsToolset(opts: FsToolsOptions): Toolset {
     if (!handler) return { content: `forbidden: "${name}" is not a filesystem tool`, isError: true };
     try {
       const res = await handler(input);
-      // Session-only by design (BOOT_SCAFFOLDING_SPEC §3.4): say so on every write.
+      // Say what a package.json write does (BOOT_SCAFFOLDING_SPEC §3.5) on every write.
       if (
         (name === 'write_file' || name === 'edit_file') &&
         !res.isError &&
         resolveWithin(root, String(input.path ?? '')) === resolveWithin(root, 'package.json')
       ) {
-        return { ...res, content: withSessionNote(res.content) };
+        return { ...res, content: withPackageJsonNote(res.content) };
       }
       return res;
     } catch (e) {
