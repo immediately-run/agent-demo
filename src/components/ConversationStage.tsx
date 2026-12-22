@@ -32,6 +32,7 @@ import { repairTranscript, interrupted, divergenceMessage, resumedMessages } fro
 import { isSubmitKey } from "../lib/promptKeys";
 import { settleWithin } from "../lib/settleWithin";
 import { checkImports } from "../lib/importCheck";
+import { closeFailedRun, failedRunText, isNonRetryableProviderError } from "../lib/failedRun";
 import { useLeaseRefresh } from "../hooks/useLeaseRefresh";
 import {
   openConversationStore,
@@ -66,6 +67,8 @@ const MODEL_NOT_SAVED_GONE = "This conversation was deleted, so the model choice
 const STORE_WAIT_MS = 8_000;
 const REPLAY_GATE_STUCK =
   "Still checking whether this conversation's last run was interrupted — the device-local store has not answered. Try Run again in a moment, or start a new conversation.";
+const FAILED_RUN_NOT_CLOSED =
+  "The conversation store did not answer while closing the failed run, so it may still be offered for resume after a reload. Resuming it would be refused the same way.";
 const LEASE_STUCK =
   "The conversation store did not answer in time, so this run started without its run lease. If the conversation is open in another window, close it there.";
 
@@ -526,6 +529,32 @@ export default function ConversationStage() {
     void postToRegion(PANEL_REGION, { type: "request-selection" }).catch(() => {});
   }, []);
 
+  // Owner decision 2026-12-22: a run the provider REFUSED (a non-retryable code —
+  // see lib/failedRun) is failed, not interrupted. Show the provider's message, then
+  // fold the journal so no "Resume run" is offered for a request that can only be
+  // refused again. Bounded like the other store waits; the user can send again
+  // straight away either way.
+  const endFailedRun = async (e: unknown, store: ConversationStore, conv: Conversation) => {
+    append({ kind: "error", text: failedRunText(e) });
+    const closing = closeFailedRun(store, conv, {
+      ...(workspaceRepo ? { repo: workspaceRepo } : {}),
+      ...(workspaceProvider ? { repoProvider: workspaceProvider } : {}),
+    });
+    try {
+      if ((await settleWithin(closing, STORE_WAIT_MS)) === "timeout") {
+        setStoreError(FAILED_RUN_NOT_CLOSED);
+        return;
+      }
+      const folded = await closing;
+      if (folded && convRef.current?.id === conv.id) {
+        convRef.current = folded;
+        void postToRegion(PANEL_REGION, { type: "conversation-updated", id: conv.id }).catch(() => {});
+      }
+    } catch (err) {
+      setStoreError(describe(err, NO_STORE_SUFFIX));
+    }
+  };
+
   const run = async () => {
     if (!prompt.trim() || running) return;
     // R3-560 (R-ARD-15, the attended gate): an interrupted run on THIS
@@ -837,6 +866,8 @@ export default function ConversationStage() {
         if (lease === "lease-lost") {
           setLeaseHeld({ convId: runningIdRef.current ?? convRef.current?.id ?? "", resume: false });
         }
+      } else if (isNonRetryableProviderError(e) && journal && store) {
+        await endFailedRun(e, store, journal);
       } else {
         append({ kind: "error", text: (e as Error)?.message ?? String(e) });
       }
@@ -1065,6 +1096,8 @@ export default function ConversationStage() {
         if (lease === "lease-lost") {
           setLeaseHeld({ convId: runningIdRef.current ?? convRef.current?.id ?? "", resume: true });
         }
+      } else if (isNonRetryableProviderError(e)) {
+        await endFailedRun(e, store, conv);
       } else {
         append({ kind: "error", text: (e as Error)?.message ?? String(e) });
       }
