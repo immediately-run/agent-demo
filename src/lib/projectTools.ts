@@ -16,7 +16,7 @@ import type { ToolExecutor } from './agentLoop';
 import type { FsLike } from './fsTools';
 import { normalizePosix, resolveWithin } from './fsTools';
 import type { Toolset } from './toolset';
-import { withSessionNote } from './sessionOnlyPackageJson';
+import { withPackageJsonNote } from './packageJsonNote';
 
 export interface ProjectToolsOptions {
   /** Absolute mount path the tools are chrooted to (the app working tree). */
@@ -140,7 +140,7 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
 
     const deps = { ...((pkg.dependencies as Record<string, string>) ?? {}) };
     if (deps[name] === version) {
-      return { content: withSessionNote(`${name}@${version} is already a dependency`) };
+      return { content: withPackageJsonNote(`${name}@${version} is already a dependency`) };
     }
     const prior = deps[name];
     deps[name] = version;
@@ -155,7 +155,7 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
     }
     const resolvedNote = version !== requested ? ` ("${requested}" resolved to ${version})` : '';
     const verb = (prior ? `updated ${name} ${prior} → ${version}` : `added ${name}@${version}`) + resolvedNote;
-    return { content: withSessionNote(`${verb} in dependencies; it resolves on the next build (no install step runs)`) };
+    return { content: withPackageJsonNote(`${verb} in dependencies; it resolves on the next build (no install step runs)`) };
   }
 
   async function scaffold(input: Record<string, unknown>): Promise<ToolResult> {
@@ -189,7 +189,7 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
       skipped.length ? `skipped (already present): ${skipped.join(', ')}` : null,
     ].filter(Boolean);
     const summary = parts.join('; ') || 'nothing to do';
-    return { content: created.includes('package.json') ? withSessionNote(summary) : summary };
+    return { content: created.includes('package.json') ? withPackageJsonNote(summary) : summary };
   }
 
   const obj = (props: Record<string, unknown>): { type: 'object'; properties: Record<string, unknown>; additionalProperties: boolean } => ({
@@ -202,8 +202,8 @@ export function createProjectToolset(opts: ProjectToolsOptions): Toolset {
     {
       name: 'add_dependency',
       description:
-        'Declare an npm dependency in package.json for THIS SESSION. No install runs — the runtime resolves it from the CDN on the next build. ' +
-          'package.json edits cannot be committed from immediately.run (the change must be made on GitHub), so prefer code that needs no new dependency. ' +
+        'Declare an npm dependency in package.json. No install runs — the runtime resolves it from the CDN on the next build. ' +
+          'The edit is kept and the user commits it from the Source panel with their other changes. Prefer code that needs no new dependency. ' +
           '`version` is a semver range (e.g. "^1.2.3") or x-range; omit it (or pass a dist-tag like "latest") to get the current release, written as an exact version — the runtime cannot resolve a dist-tag.',
       input_schema: obj({
         name: { type: 'string', description: 'npm package name (e.g. "zustand" or "@scope/pkg").' },

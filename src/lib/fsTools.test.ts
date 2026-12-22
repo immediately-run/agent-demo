@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createFsToolset, resolveWorkingTreeMount, findConferredWorktree, BINARY_IMAGE_EXTENSIONS, type FsPortLike, type FsDirent, type FsStat } from './fsTools';
 import { suppressed } from './testing/suppressedError';
-import { PACKAGE_JSON_SESSION_NOTE } from './sessionOnlyPackageJson';
+import { PACKAGE_JSON_NOTE } from './packageJsonNote';
 
 // AA-23: the workbench agent must author the STAGE app's conferred working tree
 // (`type:'worktree'`), NOT its own repo — targeting `getAppMountPath()` was the bug
@@ -677,25 +677,25 @@ describe('download_file (R3-862)', () => {
   });
 });
 
-// package.json edits are session-only by design (BOOT_SCAFFOLDING_SPEC §3.4): the
-// Source panel never commits them, so a write that looks durable must say it is not.
-describe('package.json writes carry the session-only note', () => {
-  it('write_file and edit_file on the root package.json say the change cannot be committed here', async () => {
+// A package.json write is kept and committable (BOOT_SCAFFOLDING_SPEC §3.5), but a
+// `requests` change applies only after commit + reload: every write says so.
+describe('package.json writes carry the package.json note', () => {
+  it('write_file and edit_file on the root package.json say how the change takes effect', async () => {
     const t = ts(seed());
     const w = await t.execute('write_file', { path: 'package.json', content: '{"name":"y"}' });
     expect(w.isError).toBeFalsy();
-    expect(w.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    expect(w.content).toContain(PACKAGE_JSON_NOTE);
     const e = await t.execute('edit_file', { path: 'package.json', old_string: '"y"', new_string: '"z"' });
     expect(e.isError).toBeFalsy();
-    expect(e.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    expect(e.content).toContain(PACKAGE_JSON_NOTE);
   });
 
   it('adds nothing to other files, to a nested package.json, or to a failed write', async () => {
     const t = ts(seed());
-    expect((await t.execute('write_file', { path: 'src/new.ts', content: 'x' })).content).not.toContain('session only');
-    expect((await t.execute('write_file', { path: 'pkg/package.json', content: '{}' })).content).not.toContain('session only');
+    expect((await t.execute('write_file', { path: 'src/new.ts', content: 'x' })).content).not.toContain(PACKAGE_JSON_NOTE);
+    expect((await t.execute('write_file', { path: 'pkg/package.json', content: '{}' })).content).not.toContain(PACKAGE_JSON_NOTE);
     const failed = await t.execute('edit_file', { path: 'package.json', old_string: 'absent', new_string: 'x' });
     expect(failed.isError).toBe(true);
-    expect(failed.content).not.toContain('session only');
+    expect(failed.content).not.toContain(PACKAGE_JSON_NOTE);
   });
 });

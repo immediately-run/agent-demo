@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createProjectToolset, resolveFromUnpkg } from './projectTools';
-import { PACKAGE_JSON_SESSION_NOTE } from './sessionOnlyPackageJson';
+import { PACKAGE_JSON_NOTE } from './packageJsonNote';
 import type { FsLike, FsDirent, FsStat } from './fsTools';
 
 // A tiny in-memory fs implementing the FsLike subset the project tools use
@@ -149,14 +149,14 @@ describe('add_dependency', () => {
     expect(fs.files.get(`${ROOT}/package.json`)).toBe(before);
   });
 
-  // package.json edits are session-only by design (BOOT_SCAFFOLDING_SPEC §3.4) and the
-  // Source panel never commits them; the agent must be told, every time.
-  it('says the edit is session-only and must be made on GitHub', async () => {
+  // A package.json edit is kept and committable (BOOT_SCAFFOLDING_SPEC §3.5); the
+  // agent is told how it takes effect, every time.
+  it('says the edit is kept, committed from the Source panel, and how requests take effect', async () => {
     const fs = new MemFs({ [`${ROOT}/package.json`]: pkg() });
     const r = await run(fs)('add_dependency', { name: 'zustand', version: '^4.5.0' });
-    expect(r.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    expect(r.content).toContain(PACKAGE_JSON_NOTE);
     const again = await run(fs)('add_dependency', { name: 'zustand', version: '^4.5.0' });
-    expect(again.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    expect(again.content).toContain(PACKAGE_JSON_NOTE);
   });
 
   it('rejects an invalid package name (input-trust: data, not a path/script)', async () => {
@@ -198,8 +198,8 @@ describe('scaffold', () => {
     const r = await run(fs)('scaffold', {});
     expect(r.isError).toBeFalsy();
     expect(r.content).toContain('created');
-    // It created package.json, which is session-only (BOOT_SCAFFOLDING_SPEC §3.4).
-    expect(r.content).toContain(PACKAGE_JSON_SESSION_NOTE);
+    // It created package.json, so the result says how that change takes effect (§3.5).
+    expect(r.content).toContain(PACKAGE_JSON_NOTE);
     // The four+ skeleton files exist...
     for (const rel of ['package.json', 'index.html', 'src/main.tsx', 'src/App.tsx', 'src/index.css']) {
       expect(fs.files.has(`${ROOT}/${rel}`)).toBe(true);

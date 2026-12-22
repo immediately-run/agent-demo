@@ -258,8 +258,9 @@ describe('app-manifest skill', () => {
     expect(Array.isArray(requests.mounts)).toBe(true);
   });
 
-  it('says package.json changes are session-only and belong on GitHub', () => {
-    expect(body).toContain('for this session only');
-    expect(body).toContain('on GitHub');
+  it('says package.json changes are committable and requests apply after commit + reload', () => {
+    expect(body).toContain('kept and committable');
+    expect(body).toContain('after the user commits and reloads');
+    expect(body).not.toContain('for this session only');
   });
 });
